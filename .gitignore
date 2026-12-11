@@ -1,0 +1,32 @@
+# Local builds and research output
+/build/
+/backups/
+/research/
+/dist/
+
+# Compiler and debugger output
+*.obj
+*.res
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.dll
+*.dp32
+*.dp64
+*.log
+*.dmp
+*.ini
+!/config/*.ini
+*.zip
+
+# Editor and Python caches
+.vs/
+.vscode/
+__pycache__/
+*.py[cod]
+*.user
+*.suo
+.DS_Store
+Thumbs.db

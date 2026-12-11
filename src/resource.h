@@ -1,0 +1,9 @@
+#pragma once
+#define IDD_SETTINGS 101
+#define IDI_KOZCRC 102
+#define IDR_KOZCRC_MENU 103
+#define IDC_PROFILE 110
+#define IDC_ENABLED 111
+#define IDC_AUTO_ENABLE 112
+#define IDC_ABOUT 150
+#define IDC_INI 151

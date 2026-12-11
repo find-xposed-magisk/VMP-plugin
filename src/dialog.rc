@@ -1,0 +1,25 @@
+#include <windows.h>
+#include "resource.h"
+#include "Architecture.h"
+IDI_KOZCRC ICON "../assets/kozcrc.ico"
+IDR_KOZCRC_MENU RCDATA "../assets/kozcrc-menu.png"
+IDD_SETTINGS DIALOGEX 0, 0, 300, 117
+STYLE DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION KOZCRC_WINDOW_TITLE
+FONT 9, "Segoe UI"
+BEGIN
+ GROUPBOX "Profile", -1, 10, 8, 280, 58
+ COMBOBOX IDC_PROFILE, 20, 22, 245, 110, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+ CONTROL "?", 200, "Static", SS_CENTER | SS_NOTIFY, 270, 24, 10, 12
+ CONTROL "Enable KozCRC", IDC_ENABLED, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 46, 118, 12
+ CONTROL "Auto-enable on start", IDC_AUTO_ENABLE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 155, 46, 125, 12
+#ifdef KOZCRC_X32
+ LTEXT "3.3.1 - 3.10.1 x32. Own SHA-256 verified samples only.", -1, 12, 73, 275, 11
+#else
+ LTEXT "Own samples only. Settings apply to the next session.", -1, 12, 73, 275, 11
+#endif
+ PUSHBUTTON "About", IDC_ABOUT, 10, 91, 42, 19
+ PUSHBUTTON "Profiles INI", IDC_INI, 58, 91, 66, 19
+ DEFPUSHBUTTON "Save", IDOK, 178, 91, 52, 19
+ PUSHBUTTON "Close", IDCANCEL, 236, 91, 54, 19
+END
