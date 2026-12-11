@@ -121,7 +121,7 @@ Startup discovery and an armed CRC handler are separate states. Use the handler 
 
 ## Scope
 
-- **Memory CRC only.** File integrity checks on disk remain active. The application's own validation also remains active.
+- **Runtime handling, not file restoration.** KozCRC handles CRC checks in the running process. It does not repair or rebuild the executable on disk, or save a patched or unpacked copy. Disk integrity checks and the application's own validation remain active.
 - **Start from program load.** The verified workflow uses EXEs launched in the debugger. Late attachment and DLL startup are outside the tested scope.
 - **Hardware breakpoints are required.** Setup needs available slots. Existing user breakpoints are preserved; a conflict can prevent installation.
 - **TLS callback lists are validated.** Callbacks must resolve to executable regions of the main image. Malformed, unbounded or unsupported lists are rejected.
@@ -179,6 +179,10 @@ Use `x32` in an x86 tools prompt for the 32-bit checks. Protected test executabl
 ## Research
 
 [**VMProtect 3.3.x–3.10.x Memory Protection Analysis**](https://ivankozlovsky.com/blog/vmprotect-33x-310x-memory-protection-analysis) — the CRC checks, protected ranges, version differences and table generation behind this project.
+
+## Educational use
+
+This project is intended for education and authorized research only. Use it only with your own software or with the owner's explicit permission. It is not intended for cracking or redistributing third-party software, bypassing licenses, DRM or anti-cheat systems, or gaining unauthorized access.
 
 ---
 
