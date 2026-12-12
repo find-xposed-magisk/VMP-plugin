@@ -149,7 +149,7 @@ void showStatus()
     kozcrc::logf("[KozCRC] %s | enabled=%u auto=%u | session=%s | target=%s | profile match=%u | handler=%s | verified=%zu corrected=%zu unrelated=%zu | disk verified=%zu corrected=%zu\n",
         profiles[settings.selected].label, settings.enabled, settings.autoEnable,
         DbgIsDebugging() ? "active" : "idle", targetGate.reason(),
-        targetGate.permits(profiles[settings.selected].id), crcSession.active() ? "armed" : "inactive",
+        targetGate.permits(profiles[settings.selected].id), crcSession.awaitingImage() ? "awaiting unpacking" : crcSession.active() ? "armed" : "inactive",
         crcSession.verified(), crcSession.corrected(), crcSession.unrelated(), crcSession.diskVerified(), crcSession.diskCorrected());
 }
 
@@ -625,7 +625,11 @@ KOZ_EXPORT void CBCREATEPROCESS(CBTYPE, PLUG_CB_CREATEPROCESS* event)
                 return;
             }
             const bool ownedDisk = kozcrc::diskBackendAvailable(profiles[settings.selected].id);
+#ifdef _WIN64
+            crcLayout = kozcrc::discoverFixtureLayout(raw, ownedDisk, nullptr, ownedDisk);
+#else
             crcLayout = kozcrc::discoverFixtureLayout(raw, ownedDisk);
+#endif
             if (!crcLayout.error.empty()) {
                 kozcrc::logf("[KozCRC] CRC layout rejected: %s. No handler installed.\n", crcLayout.error.c_str());
                 return;
@@ -636,7 +640,9 @@ KOZ_EXPORT void CBCREATEPROCESS(CBTYPE, PLUG_CB_CREATEPROCESS* event)
                 kozcrc::log("[KozCRC] PE image mapping failed; no handler installed.");
                 return;
             }
-            kozcrc::log("[KozCRC] CRC range tables identified dynamically; waiting for system breakpoint.");
+            kozcrc::log(crcLayout.awaitingImage ?
+                "[KozCRC] Loader/disk tables validated; image CRC table deferred until unpacking." :
+                "[KozCRC] CRC range tables identified dynamically; waiting for system breakpoint.");
             if (ownedDisk)
                 kozcrc::log("[KozCRC] Disk CRC enabled for this profile.");
             for (const auto& table : crcLayout.tables)
@@ -755,6 +761,8 @@ KOZ_EXPORT void CBSTOPPINGDEBUG(CBTYPE, PLUG_CB_STOPPINGDEBUG*)
 KOZ_EXPORT void CBEXITPROCESS(CBTYPE, PLUG_CB_EXITPROCESS* event)
 {
     std::lock_guard<std::mutex> lock(settingsMutex);
+    if (crcSession.awaitingImage())
+        kozcrc::log("[KozCRC] Memory CRC setup did not complete before process exit: packed image table unavailable.");
     // STOPDEBUG follows DbClose in x64dbg. Remove transient entries now so
     // a normal process exit cannot save them into the next debug session.
     removeEntryCheckpoint();

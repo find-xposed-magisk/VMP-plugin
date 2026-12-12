@@ -29,6 +29,7 @@ struct CrcRangeTable {
 struct CrcLayout {
     uint32_t seed = 0;
     std::vector<CrcRangeTable> tables;
+    bool awaitingImage = false;
     std::string error;
 };
 
@@ -107,12 +108,27 @@ inline bool mapFixturePe(const Bytes& raw, Bytes& image, size_t& checksumOffset)
 // Identify serialized range tables from the PE format and checksum relationships.
 // There are no sample addresses, table counts, XOR masks or rolling seeds here.
 // This component only reads bytes; it does not modify the file or debuggee.
-inline CrcLayout discoverFixtureLayout(const Bytes& raw, bool allowedDiskMismatch = false) {
+inline CrcLayout discoverFixtureLayout(const Bytes& raw, bool allowedDiskMismatch = false,
+                                      const Bytes* runtimeImage = nullptr, bool allowPackedPending = false) {
     CrcLayout result;
     Bytes image;
     size_t checksumOffset = 0;
     if (!mapFixturePe(raw, image, checksumOffset)) {
         result.error = "unsupported architecture or malformed PE"; return result;
+    }
+    IMAGE_DOS_HEADER dos{}; std::memcpy(&dos, raw.data(), sizeof(dos));
+    FixtureNtHeaders nt{}; std::memcpy(&nt, raw.data() + dos.e_lfanew, sizeof(nt));
+    const size_t sectionHeaders = static_cast<size_t>(dos.e_lfanew) + offsetof(FixtureNtHeaders, OptionalHeader) + nt.FileHeader.SizeOfOptionalHeader;
+    bool hasUnbackedCode = false;
+    for (size_t i = 0; i < nt.FileHeader.NumberOfSections; ++i) {
+        IMAGE_SECTION_HEADER section{};
+        std::memcpy(&section, raw.data() + sectionHeaders + i * sizeof(section), sizeof(section));
+        if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) && !section.SizeOfRawData && section.Misc.VirtualSize)
+            hasUnbackedCode = true;
+    }
+    if (runtimeImage) {
+        if (runtimeImage->size() != image.size()) { result.error = "runtime image size does not match the pinned PE"; return result; }
+        image = *runtimeImage;
     }
     struct HeaderSpan { uint32_t start, length; bool validateFollowing; };
     std::vector<HeaderSpan> headerSpans{{1, static_cast<uint32_t>(checksumOffset - 1), false}};
@@ -226,6 +242,11 @@ inline CrcLayout discoverFixtureLayout(const Bytes& raw, bool allowedDiskMismatc
             if (disk) ++diskMatches;
             result.tables.push_back(std::move(table));
         }
+    }
+    if (diskMatches == 1 && result.tables.size() == 2 && hasUnbackedCode &&
+        allowPackedPending && !runtimeImage) {
+        result.awaitingImage = true;
+        return result;
     }
     if (diskMatches != 1 || result.tables.size() != 3) {
         result.error = "range table set is incomplete or ambiguous (disk matches=" + std::to_string(diskMatches) + ", candidates=";
