@@ -12,7 +12,7 @@ Separate version profiles for x64 and x32. No kernel driver required.
 ![VMProtect](https://img.shields.io/badge/VMProtect-3.3.1%E2%80%933.10.1-425d8c?style=flat-square)
 ![Driver](https://img.shields.io/badge/kernel%20driver-not%20required-477459?style=flat-square)
 
-[Setup](#setup) · [Tested versions](#tested-versions) · [TLS](#tls-support) · [Settings](#settings) · [Build](#building-from-source) · [Research](#research)
+[**Download**](#download) · [Setup](#setup) · [Tested versions](#tested-versions) · [TLS](#tls-support) · [Settings](#settings) · [Build](#building-from-source) · [Research](#research)
 
 [Source](https://github.com/ivanpotatoes/KozCRC) · [Report an issue](https://github.com/ivanpotatoes/KozCRC/issues)
 
@@ -30,16 +30,18 @@ The version table below records tests with my own protected programs. It does no
 
 Addresses are resolved from the loaded image. KozCRC does not rewrite the executable on disk, and disk CRC checks remain active.
 
+## Download
+
+[**KozCRC v1.0**](https://github.com/ivanpotatoes/KozCRC/releases/tag/v1.0). Choose the package that matches your debugger and target architecture.
+
+| Debugger | Download | Included files |
+| :--- | :--- | :--- |
+| x64dbg · x64 | [KozCRC-v1.0-x64.zip](https://github.com/ivanpotatoes/KozCRC/releases/download/v1.0/KozCRC-v1.0-x64.zip) | `KozCRC.dp64` + `KozCRC.dp64.ini` |
+| x32dbg · x32 | [KozCRC-v1.0-x32.zip](https://github.com/ivanpotatoes/KozCRC/releases/download/v1.0/KozCRC-v1.0-x32.zip) | `KozCRC.dp32` + `KozCRC.dp32.ini` |
+
 ## Setup
 
-Use the plugin that matches the debugger and the program you are testing:
-
-| Target | Debugger | Plugin | Settings file |
-| :--- | :--- | :--- | :--- |
-| x64 | x64dbg | `KozCRC.dp64` | `KozCRC.dp64.ini` |
-| x32 | x32dbg | `KozCRC.dp32` | `KozCRC.dp32.ini` |
-
-1. Close the debugger and copy the matching plugin into its `plugins` directory, beside the debugger executable. Build instructions are [below](#building-from-source).
+1. Close the debugger and extract the matching ZIP into its `plugins` directory, beside the debugger executable. Keep your existing INI file when updating. To compile the plugin yourself, see [Building from source](#building-from-source).
 2. Open the debugger. Select the VMProtect version under **Plugins → KozCRC** on x64, or **Plugins → KozCRC x32** on x32.
 3. Open **Settings**, check **Enable KozCRC** and **Auto-enable on start**, then save. Select the profile before loading the program; settings take effect in the next debugging session.
 4. Load the program. At the system breakpoint, check the log for successful startup discovery, then continue with **F9**.
