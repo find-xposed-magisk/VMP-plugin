@@ -5,10 +5,12 @@
 #include "SessionLog.h"
 #include "CrcLayout.h"
 #include "NativeCrcDiscovery.h"
+#include "AllowedFiles.h"
 #include "BoundCrcSession.h"
 #include "StartupLayout.h"
 #include <commctrl.h>
 #include <shellapi.h>
+#pragma comment(lib, "psapi.lib")
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -19,6 +21,7 @@
 
 namespace {
 constexpr int menuSettings = 1, menuStatus = 2, menuAutoEnable = 3, menuAbout = 4, menuDisabled = 5;
+constexpr int menuRefresh = 8;
 constexpr int menuProfileFirst = 100;
 
 struct Profile {
@@ -133,8 +136,7 @@ void showAbout(HWND parent)
     box.hwndOwner = parent;
     box.hInstance = instance;
     box.lpszText =
-        L"KozCRC " KOZCRC_ARCH_W L"\n\nCreator: Ivan Kozlovsky\ncontact@ivankozlovsky.com\nivankozlovsky.com\n\n"
-        L"Allowlisted research samples only";
+        L"KozCRC " KOZCRC_ARCH_W L"\n\nCreator: Ivan Kozlovsky\ncontact@ivankozlovsky.com\nivankozlovsky.com";
     box.lpszCaption = L"About KozCRC";
     box.dwStyle = MB_OK | MB_USERICON;
     box.lpszIcon = MAKEINTRESOURCEW(IDI_KOZCRC);
@@ -144,12 +146,23 @@ void showAbout(HWND parent)
 void showStatus()
 {
     std::lock_guard<std::mutex> lock(settingsMutex);
-    kozcrc::logf("[KozCRC] %s | enabled=%u auto=%u | session=%s | target=%s | profile match=%u | handler=%s | verified=%zu corrected=%zu unrelated=%zu\n",
+    kozcrc::logf("[KozCRC] %s | enabled=%u auto=%u | session=%s | target=%s | profile match=%u | handler=%s | verified=%zu corrected=%zu unrelated=%zu | disk verified=%zu corrected=%zu\n",
         profiles[settings.selected].label, settings.enabled, settings.autoEnable,
         DbgIsDebugging() ? "active" : "idle", targetGate.reason(),
         targetGate.permits(profiles[settings.selected].id), crcSession.active() ? "armed" : "inactive",
-        crcSession.verified(), crcSession.corrected(), crcSession.unrelated());
+        crcSession.verified(), crcSession.corrected(), crcSession.unrelated(), crcSession.diskVerified(), crcSession.diskCorrected());
 }
+
+std::wstring fromUtf8(const char* text)
+{
+    if (!text) return {};
+    const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, nullptr, 0);
+    if (size <= 1) return {};
+    std::wstring result(static_cast<size_t>(size), L'\0');
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, result.data(), size)) return {};
+    result.pop_back(); return result;
+}
+
 
 void createTooltips(HWND window)
 {
@@ -163,7 +176,7 @@ void createTooltips(HWND window)
     tool.hwnd = window;
     tool.uId = reinterpret_cast<UINT_PTR>(GetDlgItem(window, 200));
     tool.lpszText = const_cast<wchar_t*>(
-        L"Select the protected file's version. Only the compiled SHA-256 research sample list is accepted.");
+        L"Select the protected file's VMProtect version.");
     SendMessageW(tips, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
     SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, 320);
 }
@@ -268,6 +281,9 @@ void dispatchGui(void* data)
         showStatus();
     else if (entry == menuAbout)
         showAbout(owner);
+    else if (entry == menuRefresh) {
+        std::lock_guard<std::mutex> lock(settingsMutex); updateMenu();
+    }
     else {
         bool saved;
         {
@@ -300,6 +316,17 @@ void queueGui(int entry)
 
 bool settingsCommand(int, char**) { queueGui(menuSettings); return true; }
 bool statusCommand(int, char**) { showStatus(); return true; }
+bool profileCommand(int argc, char** argv) {
+    if (argc != 2 || DbgIsDebugging()) {
+        kozcrc::log("[KozCRC] Use kcrc_profile <id> between sessions; the saved profile is unchanged."); return false;
+    }
+    const auto profile = fromUtf8(argv[1]);
+    bool found = false;
+    { std::lock_guard<std::mutex> lock(settingsMutex);
+      for (size_t i = 0; i < profiles.size(); ++i) if (profile == profiles[i].id) { settings.selected = i; found = true; break; } }
+    if (found) { queueGui(menuRefresh); kozcrc::logf("[KozCRC] Profile %ls selected for the next session; saved settings unchanged.\n", profile.c_str()); }
+    return found;
+}
 bool isDefaultAutomaticBreakpoint(const BRIDGEBP& bp, const char* name) {
     return bp.singleshoot && std::string(bp.name) == name && !bp.fastResume && !bp.silent &&
         !bp.hitCount && !bp.breakCondition[0] && !bp.logText[0] && !bp.logCondition[0] &&
@@ -514,31 +541,21 @@ KOZ_EXPORT bool pluginit(PLUG_INITSTRUCT* info)
     INITCOMMONCONTROLSEX common{sizeof(common), ICC_WIN95_CLASSES};
     if (!InitCommonControlsEx(&common))
         return false;
-    if (!_plugin_registercommand(pluginHandle, "kcrc_settings", settingsCommand, false))
-        return false;
-    if (!_plugin_registercommand(pluginHandle, "kcrc_status", statusCommand, false)) {
-        _plugin_unregistercommand(pluginHandle, "kcrc_settings");
-        return false;
+    struct Command { const char* name; CBPLUGINCOMMAND callback; bool debugOnly; };
+    const Command commands[] = {
+        {"kcrc_settings", settingsCommand, false}, {"kcrc_status", statusCommand, false},
+        {"kcrc_hit", hitCommand, true}, {"kcrc_start", startCommand, true}, {"kcrc_resume", resumeCommand, true},
+        {"kcrc_profile", profileCommand, false}
+    };
+    std::vector<const char*> registered;
+    for (const auto& command : commands) {
+        if (!_plugin_registercommand(pluginHandle, command.name, command.callback, command.debugOnly)) {
+            for (const auto* name : registered) _plugin_unregistercommand(pluginHandle, name);
+            return false;
+        }
+        registered.push_back(command.name);
     }
-    if (!_plugin_registercommand(pluginHandle, "kcrc_hit", hitCommand, true)) {
-        _plugin_unregistercommand(pluginHandle, "kcrc_status");
-        _plugin_unregistercommand(pluginHandle, "kcrc_settings");
-        return false;
-    }
-    if (!_plugin_registercommand(pluginHandle, "kcrc_start", startCommand, true)) {
-        _plugin_unregistercommand(pluginHandle, "kcrc_hit");
-        _plugin_unregistercommand(pluginHandle, "kcrc_status");
-        _plugin_unregistercommand(pluginHandle, "kcrc_settings");
-        return false;
-    }
-    if (!_plugin_registercommand(pluginHandle, "kcrc_resume", resumeCommand, true)) {
-        _plugin_unregistercommand(pluginHandle, "kcrc_start");
-        _plugin_unregistercommand(pluginHandle, "kcrc_hit");
-        _plugin_unregistercommand(pluginHandle, "kcrc_status");
-        _plugin_unregistercommand(pluginHandle, "kcrc_settings");
-        return false;
-    }
-    kozcrc::log("[KozCRC] Loaded. Only compiled SHA-256 allowlist entries can activate a CRC session.");
+    kozcrc::log("[KozCRC] Loaded.");
     return true;
 }
 
@@ -584,7 +601,7 @@ KOZ_EXPORT void CBINITDEBUG(CBTYPE, PLUG_CB_INITDEBUG*)
     fixtureImage.clear();
     fixtureBase = 0;
     if (settings.enabled && settings.autoEnable)
-        kozcrc::logf("[KozCRC] %s selected. Waiting for target SHA-256 verification.\n", profiles[settings.selected].label);
+        kozcrc::logf("[KozCRC] %s selected. Waiting for target.\n", profiles[settings.selected].label);
 }
 
 KOZ_EXPORT void CBCREATEPROCESS(CBTYPE, PLUG_CB_CREATEPROCESS* event)
@@ -607,7 +624,8 @@ KOZ_EXPORT void CBCREATEPROCESS(CBTYPE, PLUG_CB_CREATEPROCESS* event)
                 kozcrc::log("[KozCRC] Cannot read the verified file; no handler installed.");
                 return;
             }
-            crcLayout = kozcrc::discoverFixtureLayout(raw);
+            const bool ownedDisk = kozcrc::diskBackendAvailable(profiles[settings.selected].id);
+            crcLayout = kozcrc::discoverFixtureLayout(raw, ownedDisk);
             if (!crcLayout.error.empty()) {
                 kozcrc::logf("[KozCRC] CRC layout rejected: %s. No handler installed.\n", crcLayout.error.c_str());
                 return;
@@ -619,6 +637,8 @@ KOZ_EXPORT void CBCREATEPROCESS(CBTYPE, PLUG_CB_CREATEPROCESS* event)
                 return;
             }
             kozcrc::log("[KozCRC] CRC range tables identified dynamically; waiting for system breakpoint.");
+            if (ownedDisk)
+                kozcrc::log("[KozCRC] Disk CRC enabled for this profile.");
             for (const auto& table : crcLayout.tables)
                 kozcrc::logf("[KozCRC] %s ranges: %zu records at RVA %zX.\n",
                     table.disk ? "Disk" : "Image", table.records.size(), table.rva);
@@ -749,8 +769,8 @@ KOZ_EXPORT void CBSTOPDEBUG(CBTYPE, PLUG_CB_STOPDEBUG*)
     std::lock_guard<std::mutex> lock(settingsMutex);
     removeEntryCheckpoint();
     crcSession.disarm();
-    kozcrc::logf("[KozCRC] Session CRC totals: verified=%zu corrected=%zu unrelated=%zu.\n",
-        crcSession.verified(), crcSession.corrected(), crcSession.unrelated());
+    kozcrc::logf("[KozCRC] Session CRC totals: verified=%zu corrected=%zu unrelated=%zu | disk verified=%zu corrected=%zu.\n",
+        crcSession.verified(), crcSession.corrected(), crcSession.unrelated(), crcSession.diskVerified(), crcSession.diskCorrected());
     crcSession.ended();
     targetGate.reset();
     crcLayout = {};
@@ -768,6 +788,7 @@ KOZ_EXPORT bool plugstop()
     if (!removeEntryCheckpoint()) return false;
     if (!crcSession.disarm()) return false;
     _plugin_unregistercommand(pluginHandle, "kcrc_settings");
+    _plugin_unregistercommand(pluginHandle, "kcrc_profile");
     _plugin_unregistercommand(pluginHandle, "kcrc_status");
     _plugin_unregistercommand(pluginHandle, "kcrc_hit");
     _plugin_unregistercommand(pluginHandle, "kcrc_start");

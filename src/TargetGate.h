@@ -2,7 +2,7 @@
 #include <windows.h>
 #include <string>
 #include <vector>
-#include "FixtureAllowlist.h"
+#include "AllowedFiles.h"
 
 namespace kozcrc {
 class TargetGate {
@@ -44,18 +44,7 @@ public:
         return file_ != INVALID_HANDLE_VALUE;
     }
     bool readAuthorizedFile(std::vector<unsigned char>& bytes) {
-        bytes.clear();
-        if (file_ == INVALID_HANDLE_VALUE) return false;
-        LARGE_INTEGER size{};
-        if (!GetFileSizeEx(file_, &size)) return false;
-        LARGE_INTEGER zero{};
-        if (!SetFilePointerEx(file_, zero, nullptr, FILE_BEGIN)) return false;
-        bytes.resize(static_cast<size_t>(size.QuadPart));
-        DWORD read = 0;
-        if (!ReadFile(file_, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) || read != bytes.size()) {
-            bytes.clear(); return false;
-        }
-        return true;
+        return readPinnedFile(file_, bytes);
     }
     const char* reason() const { return reason_.c_str(); }
     bool isSameMappedFile(const wchar_t* nativePath) const {

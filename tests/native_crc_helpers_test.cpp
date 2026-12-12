@@ -82,6 +82,49 @@ int main() {
     apply(unknown32, "ror", "byte ptr ss:[esp+2]", "45", true, 0x45);
     assert(unknown32.carry == -1);
 
+    ConstantStack arithmetic(8);
+    apply(arithmetic, "mov", "r10d", "7FFFFFFF", true, 0x7fffffff);
+    apply(arithmetic, "add", "r10d", "1", true, 1);
+    assert(arithmetic.branchDecision("jns") == 0 && arithmetic.branchDecision("jo") == 1 && arithmetic.carry == 0);
+    apply(arithmetic, "sub", "r10d", "1", true, 1);
+    assert(arithmetic.branchDecision("jns") == 1 && arithmetic.branchDecision("jo") == 1 && arithmetic.carry == 0);
+    apply(arithmetic, "mov", "r10d", "FFFFFFFF", true, 0xffffffff);
+    apply(arithmetic, "add", "r10d", "1", true, 1);
+    assert(arithmetic.zero == 1 && arithmetic.carry == 1 && arithmetic.overflow == 0);
+    apply(arithmetic, "sub", "r10d", "1", true, 1);
+    assert(arithmetic.sign == 1 && arithmetic.carry == 1 && arithmetic.overflow == 0);
+    apply(arithmetic, "movzx", "r10d", "byte ptr ds:[rbx]");
+    apply(arithmetic, "add", "r10d", "1", true, 1);
+    assert(arithmetic.branchDecision("jns") == -1 && arithmetic.carry == -1);
+
+    // A constant low/high byte operation followed by a word operation can
+    // determine a branch even when a later memory read overwrites the GPR.
+    ConstantStack partial(4);
+    apply(partial, "mov", "ebx", "7A90BD80", true, 0x7a90bd80);
+    apply(partial, "sub", "bl", "bh");
+    assert(partial.carry == 1 && partial.sign == 1 && partial.overflow == 0);
+    apply(partial, "inc", "bx");
+    assert(partial.carry == 1 && partial.branchDecision("js") == 1);
+    apply(partial, "movzx", "ebx", "byte ptr ds:[edx]");
+    assert(partial.branchDecision("js") == 1);
+    apply(partial, "inc", "bx");
+    assert(partial.sign == -1 && partial.carry == 1);
+
+    ConstantStack narrow(4);
+    apply(narrow, "mov", "eax", "12347F00", true, 0x12347f00);
+    apply(narrow, "add", "ah", "1", true, 1);
+    assert(narrow.sign == 1 && narrow.overflow == 1 && narrow.carry == 0);
+    apply(narrow, "sub", "ah", "80", true, 0x80);
+    assert(narrow.zero == 1 && narrow.carry == 0 && narrow.overflow == 0);
+    apply(narrow, "sub", "ax", "1", true, 1);
+    assert(narrow.sign == 1 && narrow.carry == 1);
+    apply(narrow, "inc", "ax");
+    assert(narrow.zero == 1 && narrow.carry == 1);
+    apply(narrow, "inc", "eax");
+    assert(narrow.sign == 0 && narrow.zero == 0); // upper 16 bits survived
+    apply(narrow, "add", "al", "byte ptr ds:[edx]");
+    assert(narrow.sign == -1 && narrow.carry == -1);
+
     assert(!kozcrc::preservesCrcState("mov al, 1", "eax"));
     assert(!kozcrc::preservesCrcState("xchg ebx, eax", "eax"));
     assert(!kozcrc::preservesCrcState("cdqe", "eax"));
