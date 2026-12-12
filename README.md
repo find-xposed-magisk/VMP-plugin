@@ -12,7 +12,7 @@ Separate version profiles for x64 and x32. No kernel driver required.
 ![VMProtect](https://img.shields.io/badge/VMProtect-3.3.1%E2%80%933.10.1-425d8c?style=flat-square)
 ![Driver](https://img.shields.io/badge/kernel%20driver-not%20required-477459?style=flat-square)
 
-[**Download**](#download) · [Setup](#setup) · [Tested versions](#tested-versions) · [Disk CRC](#disk-crc) · [TLS](#tls-support) · [Settings](#settings) · [Build](#building-from-source) · [Research](#research)
+[**Download**](#download) · [Demo](#demo) · [Setup](#setup) · [Tested versions](#tested-versions) · [Disk CRC](#disk-crc) · [TLS](#tls-support) · [Settings](#settings) · [Build](#building-from-source) · [Research](#research)
 
 [Source](https://github.com/ivanpotatoes/KozCRC) · [Report an issue](https://github.com/ivanpotatoes/KozCRC/issues)
 
@@ -38,6 +38,14 @@ The version table below records tests with my own protected programs. It does no
 | :--- | :--- | :--- |
 | x64dbg · x64 | [KozCRC-v1.1.0-x64.zip](https://github.com/ivanpotatoes/KozCRC/releases/download/v1.1.0/KozCRC-v1.1.0-x64.zip) | `KozCRC.dp64` + `KozCRC.dp64.ini` |
 | x32dbg · x32 | [KozCRC-v1.1.0-x32.zip](https://github.com/ivanpotatoes/KozCRC/releases/download/v1.1.0/KozCRC-v1.1.0-x32.zip) | `KozCRC.dp32` + `KozCRC.dp32.ini` |
+
+## Demo
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=oTN4Ecv6AhM">
+    <img src="https://i.ytimg.com/vi/oTN4Ecv6AhM/maxresdefault.jpg" width="720" alt="Watch the KozCRC demo on YouTube">
+  </a>
+</p>
 
 ## Setup
 
