@@ -22,8 +22,8 @@ class BoundCrcSession {
     };
     std::map<duint, Point> points_;
     TargetGate* gate_ = nullptr;
-    const CrcLayout* layout_ = nullptr;
-    const Bytes* image_ = nullptr;
+    CrcLayout* layout_ = nullptr;
+    Bytes* image_ = nullptr;
     duint base_ = 0;
     DWORD pid_ = 0;
     std::wstring profile_;
@@ -35,6 +35,37 @@ class BoundCrcSession {
     size_t diskVerified_ = 0, diskCorrected_ = 0;
     duint mapApi_ = 0, mapOutput_ = 0;
     DWORD mapThread_ = 0;
+    size_t loaderTableRva_ = 0;
+
+    bool completePackedLayout() {
+        if (!layout_->awaitingImage) return true;
+        Bytes live(image_->size());
+        if (!DbgMemRead(base_, live.data(), static_cast<duint>(live.size()))) return true;
+        auto complete = discoverFixtureLayout(raw_, true, &live);
+        if (!complete.error.empty()) return true;
+        if (complete.seed != layout_->seed) return fail("Unpacked CRC tables changed their rolling key");
+        for (const auto& before : layout_->tables) {
+            const CrcRangeTable* after = nullptr;
+            for (const auto& candidate : complete.tables) if (candidate.rva == before.rva && candidate.disk == before.disk) after = &candidate;
+            if (!after || after->records.size() != before.records.size()) return fail("Unpacked layout changed an already verified CRC table");
+            for (size_t i = 0; i < before.records.size(); ++i) {
+                const auto& a = before.records[i]; const auto& b = after->records[i];
+                if (a.start != b.start || a.length != b.length || a.expected != b.expected)
+                    return fail("Unpacked layout changed a verified CRC record");
+            }
+        }
+        const CrcRangeTable* memory = nullptr;
+        for (const auto& table : complete.tables) if (!table.disk && table.rva != loaderTableRva_) memory = &table;
+        if (!memory || memory->records.empty()) return fail("Unpacked image CRC table is missing");
+        auto candidates = discoverNativeCandidates(live, base_);
+        if (candidates.empty()) return fail("Unpacked native CRC code could not be validated");
+        const auto address = base_ + memory->records.front().start;
+        if (!add(address, Role::Observe, {}, memory->records.front().length)) return fail("Cannot observe the unpacked image CRC input");
+        const size_t records = memory->records.size();
+        *layout_ = std::move(complete); *image_ = std::move(live); candidates_ = std::move(candidates);
+        kozcrc::logf("[KozCRC] Unpacked image CRC table verified: %zu records; memory observation armed.\n", records);
+        return true;
+    }
 
     static std::string hex(duint value) {
         char text[32]{}; sprintf_s(text, "%llX", static_cast<unsigned long long>(value)); return text;
@@ -133,6 +164,7 @@ public:
     size_t points() const { return points_.size(); }
     size_t diskVerified() const { return diskVerified_; }
     size_t diskCorrected() const { return diskCorrected_; }
+    bool awaitingImage() const { return active_ && layout_ && layout_->awaitingImage; }
 
     // A loader context restore between TLS initialization and PE entry can
     // clear DR state without removing the debugger's breakpoint records.
@@ -170,11 +202,12 @@ public:
         candidates_.clear();
         ownedDisk_ = false; raw_.clear();
         mapApi_ = mapOutput_ = 0; mapThread_ = 0;
+        loaderTableRva_ = 0;
     }
-    bool arm(TargetGate& gate, const wchar_t* profile, const CrcLayout& layout, const Bytes& image,
+    bool arm(TargetGate& gate, const wchar_t* profile, CrcLayout& layout, Bytes& image,
              duint base, const std::vector<NativeCrcCandidate>& candidates) {
         if (active_ || !points_.empty() || !gate.permits(profile) || !crcBackendAvailable(profile) ||
-            !layout.error.empty() || layout.tables.size() != 3 || !base || candidates.empty()) return false;
+            !layout.error.empty() || layout.tables.size() != (layout.awaitingImage ? 2u : 3u) || !base || candidates.empty()) return false;
         BPMAP hardware{};
         DbgGetBpList(bp_hardware, &hardware);
         Bytes raw;
@@ -197,7 +230,9 @@ public:
             if (coversNative) { if (loader) return false; loader = &table; }
             else { if (memory) return false; memory = &table; }
         }
-        if (!loader || !memory || loader->records.empty() || memory->records.empty()) return false;
+        if (!loader || loader->records.empty() || (!layout.awaitingImage && (!memory || memory->records.empty())) ||
+            (layout.awaitingImage && (memory || !ownedDisk_))) return false;
+        loaderTableRva_ = loader->rva;
         gate_ = &gate; layout_ = &layout; image_ = &image; base_ = base; pid_ = DbgGetProcessId();
         profile_ = profile;
         candidates_ = candidates;
@@ -206,7 +241,7 @@ public:
         if (ownedDisk_) raw_ = std::move(raw);
         if (!add(base + loader->rva, Role::Observe, {}, loader->records.size() * 12) ||
             !add(base + loader->records.front().start, Role::Observe, {}, loader->records.front().length) ||
-            !add(base + memory->records.front().start, Role::Observe, {}, memory->records.front().length)) {
+            (memory && !add(base + memory->records.front().start, Role::Observe, {}, memory->records.front().length))) {
             disarm(); return false;
         }
         if (ownedDisk_) {
@@ -225,6 +260,7 @@ public:
             }
         }
         active_ = true;
+        if (layout.awaitingImage) kozcrc::log("[KozCRC] Packed image: loader and disk observation armed; image table pending unpacking.");
         kozcrc::log(ownedDisk_ ?
             "[KozCRC] Disk CRC handler armed; mapped-file identity and raw-range checks required." :
             "[KozCRC] Own fixture discovery armed: three hardware slots. Disk CRC remains active on the pinned file.");
@@ -298,6 +334,7 @@ public:
             return true;
         }
         if (ip != trigger) return fail("CRC result breakpoint has an unexpected instruction pointer");
+        if (!completePackedLayout()) return false;
         const auto& native = point->second.native;
         const duint end = DbgValFromString(native.inputRegister.c_str());
         if (point->second.firstEnd) {
