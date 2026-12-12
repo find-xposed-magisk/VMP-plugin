@@ -12,7 +12,7 @@ Separate version profiles for x64 and x32. No kernel driver required.
 ![VMProtect](https://img.shields.io/badge/VMProtect-3.3.1%E2%80%933.10.1-425d8c?style=flat-square)
 ![Driver](https://img.shields.io/badge/kernel%20driver-not%20required-477459?style=flat-square)
 
-[**Download**](#download) · [Demo](#demo) · [Setup](#setup) · [Tested versions](#tested-versions) · [Disk CRC](#disk-crc) · [TLS](#tls-support) · [Settings](#settings) · [Build](#building-from-source) · [Research](#research)
+[**Download**](#download) · [Demo](#demo) · [Setup](#setup) · [Tested versions](#tested-versions) · [Disk CRC](#disk-crc) · [Virtualization and packing](#virtualization-and-packing) · [TLS](#tls-support) · [Settings](#settings) · [Build](#building-from-source) · [Research](#research)
 
 [Source](https://github.com/ivanpotatoes/KozCRC) · [Report an issue](https://github.com/ivanpotatoes/KozCRC/issues)
 
@@ -28,16 +28,18 @@ KozCRC grew out of my research into VMProtect's Memory Protection checks. It han
 
 The version table below records tests with my own protected programs. It does not establish compatibility with every protection configuration.
 
-**v1.1.0 adds disk CRC support on x64 and x32.** Table locations and native CRC routines are discovered in the current process. KozCRC checks the mapped file's identity before handling a disk CRC result. It does not repair modified bytes or write a new executable.
+**Works with virtualized targets and packed x64 executables.** Table locations and native CRC routines are discovered in the current process. KozCRC checks the mapped file's identity before handling a disk CRC result. It does not repair modified bytes or write a new executable.
+
+**v1.1.1 fixes startup discovery for packed x64 files** whose memory CRC table only becomes available after unpacking.
 
 ## Download
 
-[**KozCRC v1.1.0**](https://github.com/ivanpotatoes/KozCRC/releases/tag/v1.1.0). Choose the package that matches your debugger and target architecture.
+[**KozCRC v1.1.1**](https://github.com/ivanpotatoes/KozCRC/releases/tag/v1.1.1). Choose the package that matches your debugger and target architecture.
 
 | Debugger | Download | Included files |
 | :--- | :--- | :--- |
-| x64dbg · x64 | [KozCRC-v1.1.0-x64.zip](https://github.com/ivanpotatoes/KozCRC/releases/download/v1.1.0/KozCRC-v1.1.0-x64.zip) | `KozCRC.dp64` + `KozCRC.dp64.ini` |
-| x32dbg · x32 | [KozCRC-v1.1.0-x32.zip](https://github.com/ivanpotatoes/KozCRC/releases/download/v1.1.0/KozCRC-v1.1.0-x32.zip) | `KozCRC.dp32` + `KozCRC.dp32.ini` |
+| x64dbg · x64 | [KozCRC-v1.1.1-x64.zip](https://github.com/ivanpotatoes/KozCRC/releases/download/v1.1.1/KozCRC-v1.1.1-x64.zip) | `KozCRC.dp64` + `KozCRC.dp64.ini` |
+| x32dbg · x32 | [KozCRC-v1.1.1-x32.zip](https://github.com/ivanpotatoes/KozCRC/releases/download/v1.1.1/KozCRC-v1.1.1-x32.zip) | `KozCRC.dp32` + `KozCRC.dp32.ini` |
 
 ## Demo
 
@@ -92,6 +94,16 @@ Memory and disk CRC handling have been tested on all seven profiles in both debu
 The disk tests use original protected files and copies with one changed read-only data byte. The originals pass disk checks without corrections. The modified copies reach the original program entry; their own data check still reports the changed byte.
 
 **Four free hardware breakpoint slots are required.** KozCRC keeps user breakpoints intact. If the slots are occupied or a native CRC flow cannot be validated, setup stops with a log message.
+
+## Virtualization and packing
+
+VMProtect code virtualization is supported. KozCRC handles the surrounding CRC checks while the virtualized application code continues to run. It does not devirtualize that code.
+
+Packed x64 executables are supported too. If the memory CRC table is compressed, KozCRC starts with the validated loader and disk tables, then finds and validates the missing table in the live image after unpacking. This happens automatically, without sample-specific addresses.
+
+Status shows `awaiting unpacking` during this stage and `armed` after the memory table is ready. If setup never completes, the log reports it.
+
+**The deferred packed-image path is currently x64 only.** The x32 build retains its existing memory and disk CRC support. The version tables above describe the recorded CRC tests, not every possible combination of VMProtect settings.
 
 ## TLS support
 
@@ -189,6 +201,8 @@ The SDK directory must contain `_plugins.h` and the matching debugger and bridge
 Both plugin architectures build successfully from the current source. The current startup-layout tests pass **18/18 on x64** and **18/18 on x32**. These checks do not run protected programs in the debugger.
 
 The disk CRC tests cover original and modified files for all seven versions on x64 and x32. The x32 regression ran all fourteen files with the same final plugin build. Its 3.10.1 disk path also checks constant byte and word register operations when validating a native CRC loop. The 3.3.1 x32 original has one pre-existing memory-range checksum mismatch; its disk checks need no corrections.
+
+The packed x64 fix was checked with an original file and a copy with disk-only padding damage. Both reached the original program entry; the modified copy required one disk CRC correction. Unpacked 3.3.1 and 3.10.1 regression files also passed. `tests/packed_layout_test.cpp` covers the deferred table, completion from a captured live image, and rejection of wrong-size or ambiguous images.
 
 Separate 3.10.1 TLS programs were used to check callback order, TLS initialization, worker-thread notifications and normal debugger pauses. Process-detach callback behavior was not separately asserted. Temporary startup breakpoints were checked for cleanup after the baseline runs.
 
