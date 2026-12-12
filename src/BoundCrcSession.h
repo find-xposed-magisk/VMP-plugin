@@ -11,7 +11,7 @@ namespace kozcrc {
 // Experimental disk handling additionally requires an exact owned-file identity.
 // Expected checksums and register values cannot be supplied by an INI/command.
 class BoundCrcSession {
-    enum class Role { Observe, Result, MapEntry, MapReturn, DiskTable };
+    enum class Role { Observe, Result, MapEntry, MapReturn, DiskTable, UnpackWrite };
     struct Point {
         NativeCrcCandidate native;
         std::string name;
@@ -57,8 +57,14 @@ class BoundCrcSession {
         const CrcRangeTable* memory = nullptr;
         for (const auto& table : complete.tables) if (!table.disk && table.rva != loaderTableRva_) memory = &table;
         if (!memory || memory->records.empty()) return fail("Unpacked image CRC table is missing");
-        auto candidates = discoverNativeCandidates(live, base_);
+        auto candidates = discoverNativeCandidates(live, base_, true);
         if (candidates.empty()) return fail("Unpacked native CRC code could not be validated");
+        for (auto point = points_.begin(); point != points_.end();) {
+            if (point->second.role != Role::UnpackWrite) { ++point; continue; }
+            if (!owns(point->first, point->second) || !execute("bphwc " + hex(point->first)))
+                return fail("Cannot release unpacking observation");
+            point = points_.erase(point);
+        }
         const auto address = base_ + memory->records.front().start;
         if (!add(address, Role::Observe, {}, memory->records.front().length)) return fail("Cannot observe the unpacked image CRC input");
         const size_t records = memory->records.size();
@@ -84,7 +90,9 @@ class BoundCrcSession {
     bool add(duint address, Role role, const NativeCrcCandidate& native = {}, size_t length = 0, duint firstEnd = 0) {
         if (DbgGetBpxTypeAt(address) != bp_none) return false;
         const auto text = hex(address);
-        if (!execute("bphws " + text + ((role == Role::Observe || role == Role::DiskTable) ? ",r,1" : ",x,1"))) return false;
+        const char* condition = role == Role::UnpackWrite ? ",w,1" :
+            (role == Role::Observe || role == Role::DiskTable) ? ",r,1" : ",x,1";
+        if (!execute("bphws " + text + condition)) return false;
         Point point{native, "KCRC_" + text, role, length, firstEnd};
         points_.emplace(address, point);
         if (!execute("SetHardwareBreakpointName " + text + "," + point.name) ||
@@ -259,6 +267,15 @@ public:
                 if (!mapApi_ || !add(mapApi_, Role::MapEntry)) { disarm(); return false; }
             }
         }
+#ifndef _WIN64
+        // PE32 can finish both loader CRC helpers before unpacking. Use the
+        // last unbacked code byte as a discovery trigger, never as CRC proof.
+        // Full table and native-loop validation still precede result handling.
+        if (layout.awaitingImage && (!layout.unpackEndRva || layout.unpackEndRva >= image.size() ||
+            !add(base + layout.unpackEndRva, Role::UnpackWrite))) {
+            disarm(); return false;
+        }
+#endif
         active_ = true;
         if (layout.awaitingImage) kozcrc::log("[KozCRC] Packed image: loader and disk observation armed; image table pending unpacking.");
         kozcrc::log(ownedDisk_ ?
@@ -273,6 +290,9 @@ public:
         const auto point = points_.find(trigger);
         if (!active_ || !gate_ || !gate_->permits(profile_.c_str()) || DbgGetProcessId() != pid_ ||
             point == points_.end() || !owns(trigger, point->second)) return fail("Session or breakpoint ownership verification failed");
+        if (point->second.role == Role::UnpackWrite) {
+            return completePackedLayout();
+        }
         if (point->second.role == Role::DiskTable) {
             duint mapping = 0;
             if (!findRawView(mapping)) return fail("More than one raw-file view matches the target");

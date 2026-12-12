@@ -30,6 +30,7 @@ struct CrcLayout {
     uint32_t seed = 0;
     std::vector<CrcRangeTable> tables;
     bool awaitingImage = false;
+    size_t unpackEndRva = 0;
     std::string error;
 };
 
@@ -120,11 +121,15 @@ inline CrcLayout discoverFixtureLayout(const Bytes& raw, bool allowedDiskMismatc
     FixtureNtHeaders nt{}; std::memcpy(&nt, raw.data() + dos.e_lfanew, sizeof(nt));
     const size_t sectionHeaders = static_cast<size_t>(dos.e_lfanew) + offsetof(FixtureNtHeaders, OptionalHeader) + nt.FileHeader.SizeOfOptionalHeader;
     bool hasUnbackedCode = false;
+    size_t unpackEndRva = 0;
     for (size_t i = 0; i < nt.FileHeader.NumberOfSections; ++i) {
         IMAGE_SECTION_HEADER section{};
         std::memcpy(&section, raw.data() + sectionHeaders + i * sizeof(section), sizeof(section));
-        if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) && !section.SizeOfRawData && section.Misc.VirtualSize)
+        if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) && !section.SizeOfRawData && section.Misc.VirtualSize) {
             hasUnbackedCode = true;
+            unpackEndRva = std::max(unpackEndRva,
+                static_cast<size_t>(section.VirtualAddress) + static_cast<size_t>(section.Misc.VirtualSize) - 1);
+        }
     }
     if (runtimeImage) {
         if (runtimeImage->size() != image.size()) { result.error = "runtime image size does not match the pinned PE"; return result; }
@@ -246,6 +251,7 @@ inline CrcLayout discoverFixtureLayout(const Bytes& raw, bool allowedDiskMismatc
     if (diskMatches == 1 && result.tables.size() == 2 && hasUnbackedCode &&
         allowPackedPending && !runtimeImage) {
         result.awaitingImage = true;
+        result.unpackEndRva = unpackEndRva;
         return result;
     }
     if (diskMatches != 1 || result.tables.size() != 3) {

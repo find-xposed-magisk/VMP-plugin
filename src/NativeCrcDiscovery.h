@@ -505,7 +505,10 @@ inline bool discoverX32CrcLoop(duint base, size_t codeStart, size_t codeEnd,
 // Read-only candidate discovery. Reachability is checked through direct native
 // branches; indirect exits, ambiguous result registers and oversized graphs are
 // not accepted as evidence of a CRC result location.
-inline std::vector<NativeCrcCandidate> discoverNativeCandidates(const Bytes& image, duint base) {
+inline std::vector<NativeCrcCandidate> discoverNativeCandidates(const Bytes& image, duint base, bool relocatedImage = false) {
+#ifdef _WIN64
+    (void)relocatedImage;
+#endif
     IMAGE_DOS_HEADER dos{};
     if (image.size() < sizeof(dos)) return {};
     std::memcpy(&dos, image.data(), sizeof(dos));
@@ -551,11 +554,12 @@ inline std::vector<NativeCrcCandidate> discoverNativeCandidates(const Bytes& ima
         const int64_t destination = static_cast<int64_t>(i) + 7 + displacement;
 #else
         // PE32 uses a relocated absolute lookup operand: MOV r32,[index*4+VA].
-        // Resolve its RVA from the file's preferred base, then validate the
-        // instruction in the live image. No fixture-specific locations.
+        // Raw-mapped operands use the preferred base; a runtime snapshot uses
+        // the loaded base after relocations. Validate the live instruction too.
         if (image[i] != 0x8b || (image[i + 1] & 0xc7) != 4 ||
             (image[i + 2] & 0xc7) != 0x85 || ((image[i + 2] >> 3) & 7) == 4) continue;
-        const int64_t destination = static_cast<int64_t>(read32(image, i + 3)) - nt.OptionalHeader.ImageBase;
+        const duint lookupBase = relocatedImage ? base : nt.OptionalHeader.ImageBase;
+        const int64_t destination = static_cast<int64_t>(read32(image, i + 3)) - lookupBase;
 #endif
         if (destination < 0) continue;
         auto table = tables.find(static_cast<size_t>(destination));

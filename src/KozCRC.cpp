@@ -625,11 +625,7 @@ KOZ_EXPORT void CBCREATEPROCESS(CBTYPE, PLUG_CB_CREATEPROCESS* event)
                 return;
             }
             const bool ownedDisk = kozcrc::diskBackendAvailable(profiles[settings.selected].id);
-#ifdef _WIN64
             crcLayout = kozcrc::discoverFixtureLayout(raw, ownedDisk, nullptr, ownedDisk);
-#else
-            crcLayout = kozcrc::discoverFixtureLayout(raw, ownedDisk);
-#endif
             if (!crcLayout.error.empty()) {
                 kozcrc::logf("[KozCRC] CRC layout rejected: %s. No handler installed.\n", crcLayout.error.c_str());
                 return;
