@@ -107,7 +107,7 @@ inline bool mapFixturePe(const Bytes& raw, Bytes& image, size_t& checksumOffset)
 // Identify serialized range tables from the PE format and checksum relationships.
 // There are no sample addresses, table counts, XOR masks or rolling seeds here.
 // This component only reads bytes; it does not modify the file or debuggee.
-inline CrcLayout discoverFixtureLayout(const Bytes& raw) {
+inline CrcLayout discoverFixtureLayout(const Bytes& raw, bool allowedDiskMismatch = false) {
     CrcLayout result;
     Bytes image;
     size_t checksumOffset = 0;
@@ -179,7 +179,7 @@ inline CrcLayout discoverFixtureLayout(const Bytes& raw) {
                     for (const uint32_t k0 : {key0, ~key0}) {
                         const uint32_t start = read32(raw, previous) ^ k0;
                         if (start > raw.size() || length > raw.size() - start ||
-                            fixtureCrc(raw.data() + start, length) != expected) continue;
+                            (!allowedDiskMismatch && fixtureCrc(raw.data() + start, length) != expected)) continue;
                         previousSeed = k0; ++matches;
                     }
                 }
@@ -203,7 +203,7 @@ inline CrcLayout discoverFixtureLayout(const Bytes& raw) {
         const bool disk = std::memcmp(image.data() + i, anchor, 12) == 0;
         const Bytes& source = disk ? raw : image;
         if (!length || start > source.size() || length > source.size() - start) continue;
-        if (fixtureCrc(source.data() + start, length) != expected) continue;
+        if (!(disk && allowedDiskMismatch) && fixtureCrc(source.data() + start, length) != expected) continue;
         CrcRangeTable table;
         table.rva = i; table.disk = disk;
         uint32_t rolling = result.seed;
@@ -216,7 +216,10 @@ inline CrcLayout discoverFixtureLayout(const Bytes& raw) {
             if (!values[1] || values[0] > source.size() || values[1] > source.size() - values[0]) break;
             // Disk records must validate on the pinned file; generated image
             // ranges may only become available after loader initialization.
-            if (disk && fixtureCrc(raw.data() + values[0], values[1]) != values[2]) break;
+            // Disk handling is gated by the user's per-profile SHA-256 list
+            // at its caller. An approved negative fixture must retain its failing
+            // record and the following records rather than silently truncate.
+            if (disk && !allowedDiskMismatch && fixtureCrc(raw.data() + values[0], values[1]) != values[2]) break;
             table.records.push_back({values[0], values[1], values[2]});
         }
         if (!table.records.empty()) {

@@ -103,6 +103,17 @@ class ConstantStack {
     bool valid_ = true;
     unsigned pointerBytes_;
     std::string stackRegister_;
+    static unsigned registerBits(const std::string& reg) {
+        if (isDwordRegister(reg)) return 32;
+        if (registerFamily(reg).empty()) return 0;
+        if (reg == "ax" || reg == "bx" || reg == "cx" || reg == "dx" ||
+            reg == "si" || reg == "di" || reg == "bp" || reg == "sp" || reg.back() == 'w') return 16;
+        if (reg.back() == 'l' || reg.back() == 'h' || reg.back() == 'b') return 8;
+        return 0;
+    }
+    static unsigned registerShift(const std::string& reg) {
+        return reg == "ah" || reg == "bh" || reg == "ch" || reg == "dh" ? 8 : 0;
+    }
     bool displacement(const std::string& operand, int64_t& offset) const {
         const auto begin = operand.find("[" + stackRegister_), end = operand.find(']');
         if (begin == std::string::npos || end == std::string::npos || end < begin + 4) return false;
@@ -171,10 +182,32 @@ public:
         }
         const auto family = registerFamily(destination);
         const auto old = registers_.find(family);
-        if (isDwordRegister(destination) && (mnemonic == "inc" || mnemonic == "dec" || mnemonic == "neg") && old != registers_.end()) {
-            const uint32_t original = old->second;
-            const uint32_t value = mnemonic == "inc" ? original + 1 : mnemonic == "dec" ? original - 1 : uint32_t{0} - original;
-            old->second = value; unaryFlags(mnemonic, original, value, 32); return;
+        const unsigned partBits = registerBits(destination), shift = registerShift(destination);
+        if (partBits && old != registers_.end()) {
+            const uint32_t mask = static_cast<uint32_t>((uint64_t{1} << partBits) - 1);
+            const uint32_t left = (old->second >> shift) & mask;
+            auto storePart = [&](uint32_t value) {
+                old->second = (old->second & ~(mask << shift)) | ((value & mask) << shift);
+            };
+            uint32_t right = 0;
+            const auto sourceValue = registers_.find(registerFamily(source));
+            const bool knownRight = source.find('[') == std::string::npos &&
+                ((immediate && registerFamily(source).empty()) ||
+                 (registerBits(source) == partBits && sourceValue != registers_.end()));
+            if (knownRight) right = immediate && registerFamily(source).empty() ?
+                static_cast<uint32_t>(op.value.value) & mask : (sourceValue->second >> registerShift(source)) & mask;
+            if ((mnemonic == "add" || mnemonic == "sub") && knownRight) {
+                const uint32_t value = (mnemonic == "add" ? left + right : left - right) & mask;
+                storePart(value);
+                carry = mnemonic == "add" ? static_cast<uint64_t>(left) + right > mask : left < right;
+                zero = value == 0; sign = static_cast<int>(value >> (partBits - 1));
+                overflow = static_cast<int>(((mnemonic == "add" ? ~(left ^ right) : left ^ right) & (left ^ value)) >> (partBits - 1)) & 1;
+                return;
+            }
+            if (mnemonic == "inc" || mnemonic == "dec" || mnemonic == "neg") {
+                const uint32_t value = mnemonic == "inc" ? left + 1 : mnemonic == "dec" ? left - 1 : uint32_t{0} - left;
+                storePart(value); unaryFlags(mnemonic, left, value, partBits); return;
+            }
         }
         if (isDwordRegister(destination) && mnemonic == "mov" && immediate && source.find('[') == std::string::npos && registerFamily(source).empty())
             registers_[family] = static_cast<uint32_t>(op.value.value);
@@ -255,7 +288,7 @@ public:
 
 // Recognize the complete byte-wise CRC recurrence before entering an opaque
 // post-loop tail. Every lookup entry and the file identity are checked elsewhere.
-// Conditional transfers require constant CF or identical destinations. Indirect
+// Conditional transfers require proven constant flags or identical destinations. Indirect
 // transfers and conditional choices that depend on input bytes are rejected.
 inline bool discoverCrcLoop(duint base, size_t codeStart, size_t codeEnd, NativeCrcCandidate& candidate) {
     struct Node { size_t rva; BASIC_INSTRUCTION_INFO op; std::string mnemonic, destination, source; };
@@ -281,10 +314,9 @@ inline bool discoverCrcLoop(duint base, size_t codeStart, size_t codeEnd, Native
             const auto target = static_cast<size_t>(op.addr - base);
             if (op.call || node.mnemonic == "jmp") { at = target; continue; }
             if (target == at + op.size) { at = target; continue; }
-            const bool ifCarry = node.mnemonic == "jb" || node.mnemonic == "jc" || node.mnemonic == "jnae";
-            const bool ifNoCarry = node.mnemonic == "jnb" || node.mnemonic == "jnc" || node.mnemonic == "jae";
-            if ((ifCarry || ifNoCarry) && constants.carry >= 0) {
-                at = (ifCarry ? constants.carry != 0 : constants.carry == 0) ? target : at + op.size;
+            const int decision = constants.branchDecision(node.mnemonic);
+            if (decision >= 0) {
+                at = decision ? target : at + op.size;
                 continue;
             }
             if ((node.mnemonic != "jne" && node.mnemonic != "jnz") || !seen.count(target)) return false;
