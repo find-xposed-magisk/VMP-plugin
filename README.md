@@ -44,9 +44,11 @@ The version table below records tests with my own protected programs. It does no
 ## Demo
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=oTN4Ecv6AhM">
-    <img src="https://i.ytimg.com/vi/oTN4Ecv6AhM/maxresdefault.jpg" width="720" alt="Watch the KozCRC demo on YouTube">
+  <a href="https://ivankozlovsky.com/uploads/videos/KozCRC-x64-x32-dbg.mp4">
+    <img src="media/demo-preview.jpg" width="720" alt="Watch the KozCRC x64 and x32 demo">
   </a>
+  <br>
+  <a href="https://ivankozlovsky.com/uploads/videos/KozCRC-x64-x32-dbg.mp4">Watch the x64 and x32 demo</a>
 </p>
 
 ## Setup
