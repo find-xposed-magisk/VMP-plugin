@@ -9,7 +9,8 @@
 Separate version profiles for x64 and x32. No kernel driver required.
 
 ![Architecture](https://img.shields.io/badge/architecture-x64%20%7C%20x32-546e7a?style=flat-square)
-![VMProtect](https://img.shields.io/badge/VMProtect-3.3.1%E2%80%933.10.1-425d8c?style=flat-square)
+![VMProtect](https://img.shields.io/badge/VMProtect-3.3.1%E2%80%933.10.4-425d8c?style=flat-square)
+![Experimental profile](https://img.shields.io/badge/3.12.0%20x64-experimental-946b32?style=flat-square)
 ![Driver](https://img.shields.io/badge/kernel%20driver-not%20required-477459?style=flat-square)
 
 [**Download**](#download) · [Demo](#demo) · [Setup](#setup) · [Tested versions](#tested-versions) · [Disk CRC](#disk-crc) · [Virtualization and packing](#virtualization-and-packing) · [TLS](#tls-support) · [Settings](#settings) · [Build](#building-from-source) · [Research](#research)
@@ -18,7 +19,7 @@ Separate version profiles for x64 and x32. No kernel driver required.
 
 <br>
 
-<img src="media/screenshots/settings-x64.png" width="527" alt="KozCRC x64 settings with the version selector and startup options">
+<img src="media/screenshots/settings-x64.png" width="527" alt="KozCRC x64 settings with VMProtect 3.12.0 selected and both startup options enabled">
 
 </div>
 
@@ -28,13 +29,17 @@ KozCRC grew out of my research into VMProtect's Memory Protection checks. It han
 
 The version table below records tests with my own protected programs. It does not establish compatibility with every protection configuration.
 
-**Works with virtualized targets and packed x64 and x32 executables.** Table locations and native CRC routines are discovered in the current process. KozCRC checks the mapped file's identity before handling a disk CRC result. It does not repair modified bytes or write a new executable.
+**Works with virtualized targets and packed x64 and x32 executables.** The serialized-table profiles discover table locations and native CRC routines in the current process. KozCRC checks the mapped file's identity before handling a disk CRC result. These profiles do not restore modified bytes or write a new executable.
+
+The source adds an x64 profile for **3.10.4** and an **experimental 3.12.0** runtime profile. The 3.12.0 path has a fixture-specific byte repair and is not yet a general CRC handler; read its [current limitations](#experimental-3120-profile) before using it.
 
 **v1.1.2 fixes startup discovery for packed x32 files**, including automatic memory CRC table discovery after unpacking.
 
 ## Download
 
 [**KozCRC v1.1.2**](https://github.com/ivanpotatoes/KozCRC/releases/tag/v1.1.2). Choose the package that matches your debugger and target architecture.
+
+These release packages contain the seven profiles through 3.10.1. Build the current source for the newer x64 profiles.
 
 | Debugger | Download | Included files |
 | :--- | :--- | :--- |
@@ -64,12 +69,12 @@ The version table below records tests with my own protected programs. It does no
 Default INI templates are available in [config](config). They are optional for a new installation; the plugin uses the same defaults when no settings file exists.
 
 <p align="center">
-  <img src="media/screenshots/profiles-x64.png" width="206" alt="KozCRC profile menu with seven individual VMProtect versions">
+  <img src="media/screenshots/profiles-x64.png" width="206" alt="KozCRC x64 profile menu with nine versions, including 3.10.4 and experimental 3.12.0">
 </p>
 
 ## Tested versions
 
-Memory and disk CRC handling have been tested on all seven profiles in both debuggers, using my protected programs and modified copies.
+Serialized memory and disk CRC handling is covered by the profiles below. The 3.12.0 samples examined so far use runtime CRC32 lookup tables; their experimental x64 profile follows a different path.
 
 | VMProtect | Profile | x64 | x32 |
 | :--- | :---: | :---: | :---: |
@@ -80,6 +85,8 @@ Memory and disk CRC handling have been tested on all seven profiles in both debu
 | 3.8.0 | `380` | Verified | Verified |
 | 3.9.4 | `394` | Verified | Verified |
 | 3.10.1 | `3101` | Verified | Verified |
+| 3.10.4 | `3104` | Verified | Not available |
+| 3.12.0 | `3120` | Experimental; runtime discovery checked on local samples | Not available |
 
 ## Disk CRC
 
@@ -92,8 +99,10 @@ Memory and disk CRC handling have been tested on all seven profiles in both debu
 | 3.8.0 | Verified with original and modified files | Verified with original and modified files |
 | 3.9.4 | Verified with original and modified files | Verified with original and modified files |
 | 3.10.1 | Verified with original and modified files | Verified with original and modified files |
+| 3.10.4 | Verified with original and modified files | Not available |
+| 3.12.0 | Experimental; known one-byte fixture mutation tested, general correction unverified | Not available |
 
-The disk tests use original protected files and copies with one changed read-only data byte. The originals pass disk checks without corrections. The modified copies reach the original program entry; their own data check still reports the changed byte.
+For profiles through 3.10.4, the disk tests use original protected files and copies with one changed read-only data byte. The originals pass disk checks without corrections. The modified copies reach the original program entry; their own data check still reports the changed byte. The separate 3.12.0 checks are described below.
 
 **Four free hardware breakpoint slots are required.** KozCRC keeps user breakpoints intact. If the slots are occupied or a native CRC flow cannot be validated, setup stops with a log message.
 
@@ -106,6 +115,14 @@ Packed x64 and x32 executables are supported too. If the memory CRC table is com
 Status shows `awaiting unpacking` during this stage and `armed` after the memory table is ready. If setup never completes, the log reports it.
 
 The x32 path also observes unpacking writes so discovery can continue after the loader's CRC calls have finished. The version tables above describe the recorded CRC tests, not every possible combination of VMProtect settings.
+
+### Experimental 3.12.0 profile
+
+The x64 runtime profile scans the mapped image for syscall sites, observes their pages and installs hardware breakpoints at discovered locations. It uses no fixed sample RVAs. The local `merhaba` and `key_sample` tests reached application output and discovered nine matching CRC32 lookup tables after the known disk mutation was repaired. An earlier launch also reached the integrity-failure path, so these checks do not establish reliable startup across runs or protection configurations.
+
+**The current repair is specific to the test mutation at file offset `0x4E` (`0x54` changed to `0x74`).** It restores that byte in memory and attempts a temporary source-file repair or redirects a verified image open to a corrected temporary copy. Source-file changes are restored during normal cleanup; forced debugger termination can interrupt cleanup. Keep an untouched backup when testing this profile.
+
+The runtime path also intercepts `NtRaiseHardError` and attempts to return from that call. Intercepting the error alone does not make the program continue successfully. The syscall IDs are currently Windows-build dependent, and the older profiles' CRC correction counters do not measure this path. Detection of lookup tables is not validation of the protected range records or general memory and disk CRC correction. Only x64 is available; general 3.12.0 handling remains unfinished.
 
 ## TLS support
 
@@ -126,7 +143,7 @@ The menu provides quick profile selection, startup control and status. The setti
 
 | Option | What it does |
 | :--- | :--- |
-| **Profile** | Selects one of the seven built-in version profiles. |
+| **Profile** | Selects one of the built-in version profiles (nine on x64, seven on x32). |
 | **Enable KozCRC** | Enables handling in the next session. |
 | **Auto-enable on start** | Arms startup handling automatically when a target is loaded. |
 | **Profiles INI** | Opens the plugin's settings file. |
@@ -160,7 +177,7 @@ Startup discovery and an armed CRC handler are separate states. Use the handler 
 
 ## Scope
 
-- **Runtime handling, not file restoration.** KozCRC handles memory and disk CRC results in the running process. It does not repair or rebuild the executable on disk, or save a patched or unpacked copy. The application's own validation remains active.
+- **Serialized profiles handle runtime CRC results.** Profiles through 3.10.4 do not repair or rebuild the executable on disk, or save a patched or unpacked copy. The application's own validation remains active. The experimental 3.12.0 profile has a separate byte-repair path with the limitations above.
 - **Start from program load.** The verified workflow uses EXEs launched in the debugger. Late attachment and DLL startup are outside the tested scope.
 - **File size limit: 64 MiB.** Larger files are rejected when reading the loaded executable.
 - **Four hardware slots are required.** Existing user breakpoints are preserved; a conflict can prevent installation.
