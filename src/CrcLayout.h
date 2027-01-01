@@ -221,7 +221,27 @@ inline CrcLayout discoverFixtureLayout(const Bytes& raw, bool allowedDiskMismatc
         const uint32_t length = read32(image, i + 4) ^ key;
         key = rol7(key) ^ length;
         const uint32_t expected = read32(image, i + 8) ^ key;
-        const bool disk = std::memcmp(image.data() + i, anchor, 12) == 0;
+        bool disk = std::memcmp(image.data() + i, anchor, 12) == 0;
+        if (disk) {
+            // Newer image tables can begin with the same PE-header record as
+            // the disk table. Inspect complete records before assigning the
+            // source: a range beyond the raw file belongs to the image.
+            uint32_t probeKey = result.seed;
+            for (size_t offset = i, count = 0; offset + 12 <= image.size() && count < 4096;
+                 offset += 12, ++count) {
+                uint32_t values[3]{};
+                for (size_t field = 0; field < 3; ++field) {
+                    values[field] = read32(image, offset + field * 4) ^ probeKey;
+                    probeKey = rol7(probeKey) ^ values[field];
+                }
+                if (!values[1] || values[0] > image.size() ||
+                    values[1] > image.size() - values[0]) break;
+                if (values[0] > raw.size() || values[1] > raw.size() - values[0]) {
+                    disk = false;
+                    break;
+                }
+            }
+        }
         const Bytes& source = disk ? raw : image;
         if (!length || start > source.size() || length > source.size() - start) continue;
         if (!(disk && allowedDiskMismatch) && fixtureCrc(source.data() + start, length) != expected) continue;

@@ -73,13 +73,56 @@ bool checkDiskRecordOrder(bool headerInMiddle) {
         return found.rva == table && found.records.size() == records.size();
     return false;
 }
-int wmain(int argc, wchar_t** argv) {
-    if (argc != 3) return 2;
-    if (!checkSynthetic(0xa81723f1, 0x1703, 0x2a17, 0x3d29) ||
-        !checkSynthetic(0x4634ab12, 0x190b, 0x2f33, 0x3e03) ||
-        !checkSynthetic(0, 0x1b21, 0x2b0f, 0x3a1b) || !checkDiskRecordOrder(false) || !checkDiskRecordOrder(true)) {
-        std::puts("relocation/key/ambiguity tests FAILED"); return 1;
+bool checkSharedHeaderRecord() {
+    constexpr uint32_t seed = 0x679a204bu;
+    constexpr size_t imageTable = 0x1703, diskTable = 0x3d29;
+    auto raw = synthetic(seed, imageTable, 0x2a17, diskTable);
+    const size_t imageRaw = imageTable - 0xc00, diskRaw = diskTable - 0xc00;
+    const size_t checksum = 0x80 + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + offsetof(IMAGE_OPTIONAL_HEADER64, CheckSum);
+    const CrcRecord common{0x128, 0x20, fixtureCrc(raw.data() + 0x128, 0x20)};
+    const CrcRecord header{1, static_cast<uint32_t>(checksum - 1), fixtureCrc(raw.data() + 1, checksum - 1)};
+    uint32_t key = seed;
+    size_t at = diskRaw - 12;
+    for (uint32_t value : {common.start, common.length, common.expected}) {
+        put(raw, at, value ^ key); at += 4; key = rol7(key) ^ value;
     }
+    std::copy_n(raw.begin() + diskRaw - 12, 12, raw.begin() + imageRaw);
+    const std::array<unsigned char, 32> zeros{};
+    const CrcRecord imageOnly{0x5000, 32, fixtureCrc(zeros.data(), zeros.size())};
+    at = imageRaw + 12;
+    for (uint32_t value : {imageOnly.start, imageOnly.length, imageOnly.expected}) {
+        put(raw, at, value ^ key); at += 4; key = rol7(key) ^ value;
+    }
+    uint32_t diskKey = seed;
+    for (uint32_t value : {common.start, common.length, common.expected})
+        diskKey = rol7(diskKey) ^ value;
+    size_t diskAt = diskRaw;
+    for (uint32_t value : {header.start, header.length, header.expected}) {
+        put(raw, diskAt, value ^ diskKey); diskAt += 4; diskKey = rol7(diskKey) ^ value;
+    }
+    const auto layout = discoverFixtureLayout(raw);
+    if (!layout.error.empty() || layout.tables.size() != 3) {
+        std::printf("shared-record layout error: %s, tables=%zu\n", layout.error.c_str(), layout.tables.size());
+        return false;
+    }
+    for (const auto& table : layout.tables) if (table.rva == imageTable)
+        return !table.disk && table.records.size() == 2 && table.records[1].start == imageOnly.start;
+    return false;
+}
+int wmain(int argc, wchar_t** argv) {
+    bool valid = true;
+    const auto check = [&](bool passed, const char* name) {
+        if (!passed) { std::printf("FAIL: %s\n", name); valid = false; }
+    };
+    check(checkSynthetic(0xa81723f1, 0x1703, 0x2a17, 0x3d29), "relocated seed A");
+    check(checkSynthetic(0x4634ab12, 0x190b, 0x2f33, 0x3e03), "relocated seed B");
+    check(checkSynthetic(0, 0x1b21, 0x2b0f, 0x3a1b), "zero seed");
+    check(checkDiskRecordOrder(false), "disk header last");
+    check(checkDiskRecordOrder(true), "disk header middle");
+    check(checkSharedHeaderRecord(), "shared disk and image header record");
+    if (!valid) return 1;
+    if (argc == 1) { std::puts("synthetic CRC layout tests: PASS"); return 0; }
+    if (argc != 3) return 2;
     std::ifstream file(argv[1], std::ios::binary);
     if (!file) return 3;
     Bytes raw{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};

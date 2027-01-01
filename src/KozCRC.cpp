@@ -29,14 +29,21 @@ struct Profile {
     const char* label;
     const wchar_t* title;
 };
+#ifdef _WIN64
+constexpr std::array<Profile, 8> profiles{{
+#else
 constexpr std::array<Profile, 7> profiles{{
+#endif
     {L"331", "VMProtect 3.3.1 - " KOZCRC_ARCH_A, L"VMProtect 3.3.1 - " KOZCRC_ARCH_W},
     {L"340", "VMProtect 3.4.0 - " KOZCRC_ARCH_A, L"VMProtect 3.4.0 - " KOZCRC_ARCH_W},
     {L"350", "VMProtect 3.5.0 - " KOZCRC_ARCH_A, L"VMProtect 3.5.0 - " KOZCRC_ARCH_W},
     {L"360", "VMProtect 3.6.0 - " KOZCRC_ARCH_A, L"VMProtect 3.6.0 - " KOZCRC_ARCH_W},
     {L"380", "VMProtect 3.8.0 - " KOZCRC_ARCH_A, L"VMProtect 3.8.0 - " KOZCRC_ARCH_W},
     {L"394", "VMProtect 3.9.4 - " KOZCRC_ARCH_A, L"VMProtect 3.9.4 - " KOZCRC_ARCH_W},
-    {L"3101", "VMProtect 3.10.1 - " KOZCRC_ARCH_A, L"VMProtect 3.10.1 - " KOZCRC_ARCH_W}
+    {L"3101", "VMProtect 3.10.1 - " KOZCRC_ARCH_A, L"VMProtect 3.10.1 - " KOZCRC_ARCH_W},
+#ifdef _WIN64
+    {L"3104", "VMProtect 3.10.4 - " KOZCRC_ARCH_A, L"VMProtect 3.10.4 - " KOZCRC_ARCH_W},
+#endif
 }};
 struct Settings {
     size_t selected = 0;
