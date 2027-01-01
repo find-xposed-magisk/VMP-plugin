@@ -30,7 +30,8 @@ public:
         reset();
         reason_ = "target file unavailable";
         if (!loadedFile || loadedFile == INVALID_HANDLE_VALUE) return false;
-        file_ = ReOpenFile(loadedFile, GENERIC_READ, FILE_SHARE_READ,
+        file_ = ReOpenFile(loadedFile, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            FILE_FLAG_SEQUENTIAL_SCAN);
         if (file_ == INVALID_HANDLE_VALUE) {
             reason_ = "cannot lock target file for verification";
@@ -45,6 +46,15 @@ public:
     }
     bool readAuthorizedFile(std::vector<unsigned char>& bytes) {
         return readPinnedFile(file_, bytes);
+    }
+    bool dosPath(std::wstring& path) const {
+        path.clear();
+        if (file_ == INVALID_HANDLE_VALUE) return false;
+        wchar_t buffer[32768]{};
+        const DWORD count = GetFinalPathNameByHandleW(file_, buffer, ARRAYSIZE(buffer), VOLUME_NAME_DOS);
+        if (!count || count >= ARRAYSIZE(buffer)) return false;
+        path.assign(buffer, count);
+        return true;
     }
     const char* reason() const { return reason_.c_str(); }
     bool isSameMappedFile(const wchar_t* nativePath) const {

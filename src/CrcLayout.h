@@ -30,6 +30,9 @@ struct CrcLayout {
     uint32_t seed = 0;
     std::vector<CrcRangeTable> tables;
     bool awaitingImage = false;
+    // VMProtect 3.12.x materializes its CRC tables only after startup.
+    // Such targets bypass serialized-table discovery.
+    bool runtimeOnly = false;
     size_t unpackEndRva = 0;
     std::string error;
 };

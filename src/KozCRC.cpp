@@ -8,6 +8,7 @@
 #include "AllowedFiles.h"
 #include "BoundCrcSession.h"
 #include "StartupLayout.h"
+#include "Runtime3120.h"
 #include <commctrl.h>
 #include <shellapi.h>
 #pragma comment(lib, "psapi.lib")
@@ -30,7 +31,7 @@ struct Profile {
     const wchar_t* title;
 };
 #ifdef _WIN64
-constexpr std::array<Profile, 8> profiles{{
+constexpr std::array<Profile, 9> profiles{{
 #else
 constexpr std::array<Profile, 7> profiles{{
 #endif
@@ -43,8 +44,17 @@ constexpr std::array<Profile, 7> profiles{{
     {L"3101", "VMProtect 3.10.1 - " KOZCRC_ARCH_A, L"VMProtect 3.10.1 - " KOZCRC_ARCH_W},
 #ifdef _WIN64
     {L"3104", "VMProtect 3.10.4 - " KOZCRC_ARCH_A, L"VMProtect 3.10.4 - " KOZCRC_ARCH_W},
+    {L"3120", "VMProtect 3.12.0 - " KOZCRC_ARCH_A, L"VMProtect 3.12.0 - " KOZCRC_ARCH_W},
 #endif
 }};
+bool isRuntime3120(const wchar_t* profile) {
+#ifdef _WIN64
+    return profile && !std::wcscmp(profile, L"3120");
+#else
+    (void)profile;
+    return false;
+#endif
+}
 struct Settings {
     size_t selected = 0;
     bool enabled = true;
@@ -60,6 +70,36 @@ kozcrc::CrcLayout crcLayout;
 kozcrc::Bytes fixtureImage;
 duint fixtureBase = 0;
 kozcrc::BoundCrcSession crcSession;
+kozcrc::Runtime3120Session runtime3120;
+std::wstring initDebuggeePath(const char* callbackPath = nullptr) {
+    std::string text;
+    if (callbackPath && callbackPath[0]) {
+        text = callbackPath;
+    } else {
+        if (!DbgFunctions() || !DbgFunctions()->GetCmdline) return {};
+        char commandLine[32768]{};
+        size_t capacity = ARRAYSIZE(commandLine);
+        if (!DbgFunctions()->GetCmdline(commandLine, &capacity) || !commandLine[0]) return {};
+        text = commandLine;
+    }
+    size_t first = text.find_first_not_of(" \t");
+    if (first == std::string::npos) return {};
+    std::string path;
+    if (text[first] == '"') {
+        const size_t end = text.find('"', first + 1);
+        path = text.substr(first + 1, end == std::string::npos ? std::string::npos : end - first - 1);
+    } else {
+        const size_t end = text.find_first_of(" \t", first);
+        path = text.substr(first, end == std::string::npos ? std::string::npos : end - first);
+    }
+    if (path.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, nullptr, 0);
+    if (needed <= 1) return {};
+    std::wstring wide(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, wide.data(), needed);
+    wide.resize(static_cast<size_t>(needed - 1));
+    return wide;
+}
 std::vector<kozcrc::NativeCrcCandidate> pendingCandidates;
 duint pendingEntry = 0;
 bool ownsEntry = false;
@@ -153,10 +193,13 @@ void showAbout(HWND parent)
 void showStatus()
 {
     std::lock_guard<std::mutex> lock(settingsMutex);
+    const char* handler = crcLayout.runtimeOnly ?
+        (runtime3120.discovered() ? "runtime-discovered" : runtime3120.active() ? "runtime-observing" : "runtime-inactive") :
+        (crcSession.awaitingImage() ? "awaiting unpacking" : crcSession.active() ? "armed" : "inactive");
     kozcrc::logf("[KozCRC] %s | enabled=%u auto=%u | session=%s | target=%s | profile match=%u | handler=%s | verified=%zu corrected=%zu unrelated=%zu | disk verified=%zu corrected=%zu\n",
         profiles[settings.selected].label, settings.enabled, settings.autoEnable,
         DbgIsDebugging() ? "active" : "idle", targetGate.reason(),
-        targetGate.permits(profiles[settings.selected].id), crcSession.awaitingImage() ? "awaiting unpacking" : crcSession.active() ? "armed" : "inactive",
+        targetGate.permits(profiles[settings.selected].id), handler,
         crcSession.verified(), crcSession.corrected(), crcSession.unrelated(), crcSession.diskVerified(), crcSession.diskCorrected());
 }
 
@@ -466,6 +509,21 @@ bool startAtEntry() {
         removeEntryCheckpoint();
         return startupFailure("PE entry was reached before the validated TLS checkpoint");
     }
+    if (crcLayout.runtimeOnly) {
+        pendingCandidates.clear();
+        // The loader can repopulate the main image after the system breakpoint
+        // (section mapping and relocation happen on that path).  Re-apply the
+        // verified startup-byte repair immediately before the protected entry
+        // executes so the runtime sees the canonical image on every launch.
+        std::wstring targetPath;
+        targetGate.dosPath(targetPath);
+        if (!runtime3120.prepareStartupImage(fixtureBase, fixtureImage, targetPath))
+            kozcrc::log("[KozCRC] 3.12.0 entry repair could not be applied; continuing with the runtime checkpoints.\n");
+        if (!runtime3120.arm(fixtureBase, fixtureImage.size()))
+            kozcrc::log("[KozCRC] 3.12.0 runtime checkpoints could not be installed; observation remains inactive.");
+        kozcrc::log("[KozCRC] 3.12.0 runtime checkpoint reached; serialized CRC handler remains deferred.");
+        return true;
+    }
     const bool wasActive = crcSession.active();
     const bool installed = wasActive ? crcSession.refreshHardware() :
         crcSession.arm(targetGate, profiles[settings.selected].id, crcLayout, fixtureImage, fixtureBase, pendingCandidates);
@@ -529,6 +587,17 @@ bool hitCommand(int, char**) {
     std::lock_guard<std::mutex> lock(settingsMutex);
     return crcSession.hit();
 }
+bool runtimeCommand(int, char**) {
+    std::lock_guard<std::mutex> lock(settingsMutex);
+    const bool handled = runtime3120.hit();
+    // Hardware breakpoints with a command still enter x64dbg's pause path.
+    // Queue the continuation after the command callback so the observation
+    // remains transparent to the debuggee while registers/OBJECT_ATTRIBUTES
+    // are still editable here.
+    if (handled && DbgIsDebugging() && !DbgIsRunning())
+        DbgCmdExec("run");
+    return handled;
+}
 }
 
 KOZ_EXPORT bool pluginit(PLUG_INITSTRUCT* info)
@@ -552,7 +621,7 @@ KOZ_EXPORT bool pluginit(PLUG_INITSTRUCT* info)
     const Command commands[] = {
         {"kcrc_settings", settingsCommand, false}, {"kcrc_status", statusCommand, false},
         {"kcrc_hit", hitCommand, true}, {"kcrc_start", startCommand, true}, {"kcrc_resume", resumeCommand, true},
-        {"kcrc_profile", profileCommand, false}
+        {"kcrc_profile", profileCommand, false}, {"kcrc_runtime", runtimeCommand, true}
     };
     std::vector<const char*> registered;
     for (const auto& command : commands) {
@@ -598,6 +667,7 @@ KOZ_EXPORT void CBINITDEBUG(CBTYPE, PLUG_CB_INITDEBUG*)
 {
     std::lock_guard<std::mutex> lock(settingsMutex);
     crcSession.ended();
+    runtime3120.reset();
     pendingCandidates.clear(); pendingEntry = 0; ownsEntry = false; entryInstallFailed = false;
     autoResumeAddress = 0; autoResumeThread = 0;
     pendingTls = 0; ownsTls = false;
@@ -607,14 +677,18 @@ KOZ_EXPORT void CBINITDEBUG(CBTYPE, PLUG_CB_INITDEBUG*)
     crcLayout = {};
     fixtureImage.clear();
     fixtureBase = 0;
-    if (settings.enabled && settings.autoEnable)
+    if (settings.enabled && settings.autoEnable) {
         kozcrc::logf("[KozCRC] %s selected. Waiting for target.\n", profiles[settings.selected].label);
+    }
 }
 
 KOZ_EXPORT void CBCREATEPROCESS(CBTYPE, PLUG_CB_CREATEPROCESS* event)
 {
     std::lock_guard<std::mutex> lock(settingsMutex);
     const HANDLE file = event && event->CreateProcessInfo ? event->CreateProcessInfo->hFile : nullptr;
+    if (settings.enabled && settings.autoEnable && isRuntime3120(profiles[settings.selected].id) && file &&
+        !runtime3120.prepareDiskSourceFromHandle(file))
+        kozcrc::log("[KozCRC] 3.12.0 source handle could not be normalized before image mapping.\n");
     targetGate.verify(file);
     crcLayout = {};
     fixtureImage.clear();
@@ -629,6 +703,27 @@ KOZ_EXPORT void CBCREATEPROCESS(CBTYPE, PLUG_CB_CREATEPROCESS* event)
             kozcrc::Bytes raw;
             if (!targetGate.readAuthorizedFile(raw)) {
                 kozcrc::log("[KozCRC] Cannot read the verified file; no handler installed.");
+                return;
+            }
+            if (isRuntime3120(profiles[settings.selected].id)) {
+                size_t checksumOffset = 0;
+                if (!kozcrc::mapFixturePe(raw, fixtureImage, checksumOffset)) {
+                    crcLayout = {};
+                    kozcrc::log("[KozCRC] PE image mapping failed; no runtime handler installed.");
+                    return;
+                }
+                crcLayout = {};
+                crcLayout.runtimeOnly = true;
+                kozcrc::log("[KozCRC] VMProtect 3.12.0 runtime profile selected; serialized CRC tables deferred until execution.");
+                // Try the earliest mapped-image arm as well.  Some 3.12
+                // builds perform their disk check before the normal system
+                // breakpoint callback; later callbacks retry if the image is
+                // not readable yet.
+                std::wstring earlyPath;
+                targetGate.dosPath(earlyPath);
+                if (fixtureBase && runtime3120.prepareStartupImage(fixtureBase, fixtureImage, earlyPath) &&
+                    runtime3120.arm(fixtureBase, fixtureImage.size()))
+                    kozcrc::log("[KozCRC] 3.12.0 create-process runtime checkpoints armed at the earliest mapped-image point.");
                 return;
             }
             const bool ownedDisk = kozcrc::diskBackendAvailable(profiles[settings.selected].id);
@@ -655,11 +750,35 @@ KOZ_EXPORT void CBCREATEPROCESS(CBTYPE, PLUG_CB_CREATEPROCESS* event)
     }
 }
 
+// The image-load callback occurs earlier than the system-breakpoint/entry
+// sequence and is the first point where the packed image is mapped and its
+// direct-syscall stubs are readable.  Arm the 3.12 runtime here as well so an
+// integrity check performed during loader initialization cannot race the
+// later system-breakpoint checkpoint.
+KOZ_EXPORT void CBLOADDLL(CBTYPE, PLUG_CB_LOADDLL* event)
+{
+    std::lock_guard<std::mutex> lock(settingsMutex);
+    if (!event || !event->LoadDll || !settings.enabled || !settings.autoEnable ||
+        !isRuntime3120(profiles[settings.selected].id) || !crcLayout.runtimeOnly ||
+        !targetGate.permits(profiles[settings.selected].id) || !fixtureBase || fixtureImage.empty())
+        return;
+    const duint loadedBase = reinterpret_cast<duint>(event->LoadDll->lpBaseOfDll);
+    if (loadedBase != fixtureBase || runtime3120.active()) return;
+    std::wstring targetPath;
+    targetGate.dosPath(targetPath);
+    if (!runtime3120.prepareStartupImage(fixtureBase, fixtureImage, targetPath))
+        kozcrc::log("[KozCRC] 3.12.0 image-load repair was not applied; continuing with observation only.");
+    if (!runtime3120.arm(fixtureBase, fixtureImage.size()))
+        kozcrc::log("[KozCRC] 3.12.0 image-load runtime checkpoints could not be installed.");
+    else
+        kozcrc::log("[KozCRC] 3.12.0 image-load runtime checkpoints armed before system breakpoint.");
+}
+
 KOZ_EXPORT void CBSYSTEMBREAKPOINT(CBTYPE, PLUG_CB_SYSTEMBREAKPOINT*)
 {
     std::lock_guard<std::mutex> lock(settingsMutex);
     if (!settings.enabled || !settings.autoEnable || !targetGate.permits(profiles[settings.selected].id) ||
-        crcLayout.tables.empty() || fixtureImage.empty() || !fixtureBase) return;
+        (!crcLayout.runtimeOnly && crcLayout.tables.empty()) || fixtureImage.empty() || !fixtureBase) return;
     // Remove orphaned private checkpoints saved by an interrupted older build.
     // A name alone is insufficient: the private command must match as well.
     BPMAP stale{};
@@ -681,8 +800,18 @@ KOZ_EXPORT void CBSYSTEMBREAKPOINT(CBTYPE, PLUG_CB_SYSTEMBREAKPOINT*)
             return;
         }
     }
-    pendingCandidates = kozcrc::discoverNativeCandidates(fixtureImage, fixtureBase);
-    if (pendingCandidates.empty()) {
+    if (crcLayout.runtimeOnly) {
+        pendingCandidates.clear();
+        std::wstring targetPath;
+        targetGate.dosPath(targetPath);
+        if (!runtime3120.prepareStartupImage(fixtureBase, fixtureImage, targetPath))
+            kozcrc::log("[KozCRC] 3.12.0 startup image normalization was not applied; continuing with observation only.");
+        if (!runtime3120.arm(fixtureBase, fixtureImage.size()))
+            kozcrc::log("[KozCRC] 3.12.0 early runtime checkpoints could not be installed; entry will retry.");
+    } else {
+        pendingCandidates = kozcrc::discoverNativeCandidates(fixtureImage, fixtureBase);
+    }
+    if (!crcLayout.runtimeOnly && pendingCandidates.empty()) {
         pendingCandidates.clear();
         kozcrc::log("[KozCRC] Native CRC discovery found no validated candidates; no handler installed.");
         return;
@@ -737,6 +866,12 @@ KOZ_EXPORT void CBSYSTEMBREAKPOINT(CBTYPE, PLUG_CB_SYSTEMBREAKPOINT*)
 KOZ_EXPORT void CBBREAKPOINT(CBTYPE, PLUG_CB_BREAKPOINT* event)
 {
     std::lock_guard<std::mutex> lock(settingsMutex);
+    if (event && event->breakpoint && event->breakpoint->type == bp_memory && runtime3120.active()) {
+        runtime3120.observeMemoryPage(event->breakpoint->addr);
+        runtime3120.hit();
+        if (DbgIsDebugging() && !DbgIsRunning()) DbgCmdExec("run");
+        return;
+    }
     if (event && event->breakpoint && event->breakpoint->type == bp_normal &&
         ((!ownsEntry && pendingEntry && event->breakpoint->addr == pendingEntry) ||
          (!ownsTls && pendingTls && event->breakpoint->addr == pendingTls) ||
@@ -758,6 +893,7 @@ KOZ_EXPORT void CBSTOPPINGDEBUG(CBTYPE, PLUG_CB_STOPPINGDEBUG*)
 {
     std::lock_guard<std::mutex> lock(settingsMutex);
     removeEntryCheckpoint();
+    runtime3120.disarm();
     if (!crcSession.disarm()) kozcrc::log("[KozCRC] Some owned breakpoints could not be removed before session stop.");
 }
 
@@ -769,6 +905,7 @@ KOZ_EXPORT void CBEXITPROCESS(CBTYPE, PLUG_CB_EXITPROCESS* event)
     // STOPDEBUG follows DbClose in x64dbg. Remove transient entries now so
     // a normal process exit cannot save them into the next debug session.
     removeEntryCheckpoint();
+    runtime3120.disarm();
     if (!crcSession.disarm())
         kozcrc::log("[KozCRC] Exit cleanup did not complete; inspect owned breakpoint entries before restarting.");
     if (event && event->ExitProcess && targetGate.permits(profiles[settings.selected].id))
@@ -779,6 +916,7 @@ KOZ_EXPORT void CBSTOPDEBUG(CBTYPE, PLUG_CB_STOPDEBUG*)
 {
     std::lock_guard<std::mutex> lock(settingsMutex);
     removeEntryCheckpoint();
+    runtime3120.disarm();
     crcSession.disarm();
     kozcrc::logf("[KozCRC] Session CRC totals: verified=%zu corrected=%zu unrelated=%zu | disk verified=%zu corrected=%zu.\n",
         crcSession.verified(), crcSession.corrected(), crcSession.unrelated(), crcSession.diskVerified(), crcSession.diskCorrected());
@@ -795,8 +933,9 @@ KOZ_EXPORT bool plugstop()
 {
     if (settingsWindow.load() || pendingGuiCalls.load())
         return false;
-    if (crcSession.active() && DbgIsRunning()) return false;
+    if ((crcSession.active() || runtime3120.active()) && DbgIsRunning()) return false;
     if (!removeEntryCheckpoint()) return false;
+    if (!runtime3120.disarm()) return false;
     if (!crcSession.disarm()) return false;
     _plugin_unregistercommand(pluginHandle, "kcrc_settings");
     _plugin_unregistercommand(pluginHandle, "kcrc_profile");
@@ -804,6 +943,7 @@ KOZ_EXPORT bool plugstop()
     _plugin_unregistercommand(pluginHandle, "kcrc_hit");
     _plugin_unregistercommand(pluginHandle, "kcrc_start");
     _plugin_unregistercommand(pluginHandle, "kcrc_resume");
+    _plugin_unregistercommand(pluginHandle, "kcrc_runtime");
     targetGate.reset();
     menuReady = false;
     return true;
